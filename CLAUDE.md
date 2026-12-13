@@ -234,7 +234,7 @@ patrón del driver), `--selftest`, `--player --windowed --format mjpg`, y
 
 - Verificado en un reinicio real (2026-09-04): arranca solo con Windows y
   apagar no saca la pantalla de «esta aplicación impide el apagado».
-- Publicado como *Release* en GitHub: `v1.0.4`, marcado latest, con el
+- Publicado como *Release* en GitHub: `v1.0.5`, marcado latest, con el
   instalador adjunto.
 - Verificado en el `.exe` instalado (1.0.4, 2026-11-19): Ctrl+F da la
   pantalla completa nítida 1:1 con marco negro en el monitor de 1440p, jugando
