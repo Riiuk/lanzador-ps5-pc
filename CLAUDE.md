@@ -44,6 +44,12 @@ Todo esto costó tiempo de medir. Si algo parece un número arbitrario, no lo es
 - **La PS5 responde a UDP 9302** (descubrimiento de Remote Play) en 103 ms.
   `200` = encendida, `620` = reposo. **En reposo también responde**, así que hay
   que exigir el código 200. Se parsea el número, no la frase.
+- **Una descarga grande en el PC pierde el 25 % de los sondeos UDP** (medido con
+  Steam: 15 de 60 no volvían ni esperando 3 s; sin descarga, 0 de 60). No
+  llegan tarde, **se pierden**: subir el timeout no sirve. Con `GONE_CONFIRMS=3`
+  a secas, tres pérdidas seguidas cerraban la partida cada 1-2 min. Jugando,
+  el sondeo reenvía una vez y `gone` exige además `GONE_AFTER_S=5` s sin
+  ninguna respuesta. En reposo no se reenvía: retrasaría notar el encendido.
 - **La capturadora NO re-enumera** al perder HDMI: es bus-powered.
   `LastRemovalDate` vacío, cero eventos Kernel-PnP en 30 días. Por eso el
   disparador es la red y no el dispositivo.
@@ -247,6 +253,14 @@ patrón del driver), `--selftest`, `--player --windowed --format mjpg`, y
   añadir el PKG. Es el antivirus escaneando `dist\` en tiempo real, no el
   proyecto: el `.exe` ya está bien, basta relanzar `ISCC.exe installer.iss`
   sin recompilar.
+- 1.0.5 (sin publicar aún): casilla **«Mantener abierta»** (`keep_open`,
+  persistente). La red solo abre, nunca cierra; «Abrir ahora» abre aunque la
+  red no vea la consola (en reposo `620` sigue rechazándose). Al apagar la PS5
+  con la casilla marcada, el reproductor avisa a los 10 s y sale solo a los
+  90 s (`SIGNAL_GIVEUP`) con `EXIT_FLAT`; `tratar_salida` lo da por apagada si
+  la red tampoco la ve, sin strike ni aviso falso de HDCP. Falta verificar con
+  la PS5 de verdad: apagar con la casilla marcada y desmarcada (esperado
+  ~5 s), y jugar con una descarga en marcha.
 - No implementado a propósito: control de cambio rápido de usuario (irrelevante
   en un PC doméstico de un usuario).
 - `jugar.cmd` usa el código fuente, no el `.exe`: útil para probar sin recompilar.
