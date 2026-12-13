@@ -45,6 +45,12 @@ POLL_PLAYING = 1.0
 ON_CONFIRMS = 2
 OFF_CONFIRMS = 2
 GONE_CONFIRMS = 3
+# Y ademas, jugando, este tiempo sin NINGUNA respuesta. Contar solo fallos
+# seguidos no basta: con una descarga en el PC se perdia el 25 % de los
+# sondeos, tres seguidos caian cada minuto o dos y la partida se cerraba con la
+# consola encendida. Cuesta ~2 s mas en cerrar al apagar de verdad.
+GONE_AFTER_S = 5.0
+PROBE_INTENTOS_JUGANDO = 2
 
 # Margen para el handshake HDMI tras encenderse la consola.
 #
@@ -129,6 +135,10 @@ class Supervisor:
         self._off_seen = 0
         self._gone_seen = 0
         self._ready_desde = None
+        self._ultimo_estado = None
+        self._ultima_respuesta = time.monotonic()
+        self._red_perdida_fija = False    # ya se registro que la red no la ve
+        self._lanzado_sin_red = False
         self._siguiente_intento = 0.0
         self._flat_strikes = 0
         self._fast_exits = 0
@@ -162,6 +172,9 @@ class Supervisor:
         # distintos, y las marcas se contradecian entre si.
         def item_auto(_):
             return bool(core.get("auto_mode"))
+
+        def item_fija(_):
+            return bool(core.get("keep_open"))
 
         def item_ventana(_):
             return not bool(core.get("start_fullscreen"))   # marcado = ventana
@@ -197,6 +210,20 @@ class Supervisor:
                 if self.auto else
                 "La ventana del juego ya no se abrirá sola. Usa «Abrir ahora» "
                 "cuando la quieras.")
+            self.refrescar_icono()
+            icon.update_menu()
+
+        def alternar_fija(icon, item):
+            nuevo = not bool(core.get("keep_open"))
+            core.save_config(keep_open=nuevo)
+            # Vale tambien para una partida ya abierta: tick_reproduciendo lo
+            # lee de la configuracion en cada sondeo.
+            log.info("mantener abierta: %s", "on" if nuevo else "off")
+            self.avisar(
+                "La ventana del juego ya no se cerrará aunque la PS5 deje de verse "
+                "en la red. Ciérrala con ESC cuando termines."
+                if nuevo else
+                "La ventana del juego se cerrará sola al apagar la PS5.")
             self.refrescar_icono()
             icon.update_menu()
 
@@ -244,6 +271,7 @@ class Supervisor:
             pystray.MenuItem("Abrir ahora", lambda i, x: self.cmd.put(("abrir", None))),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Modo automatico", alternar_auto, checked=item_auto),
+            pystray.MenuItem("Mantener abierta", alternar_fija, checked=item_fija),
             pystray.MenuItem("Abrir en ventana", alternar_ventana, checked=item_ventana),
             pystray.MenuItem("Iniciar con Windows", alternar_inicio, checked=item_inicio),
             pystray.Menu.SEPARATOR,
@@ -310,8 +338,9 @@ class Supervisor:
                                                              self.estado.lower())]
             if motivo:
                 lineas[0] += " (%s)" % motivo
-            lineas.append("Automático: %s · Ventana: %s · Con Windows: %s" % (
+            lineas.append("Automático: %s · Fija: %s · Ventana: %s · Con Windows: %s" % (
                 "sí" if self.auto else "no",
+                "sí" if core.get("keep_open") else "no",
                 "no" if core.get("start_fullscreen") else "sí",
                 "sí" if autostart.is_enabled() else "no"))
             self.icon.title = "\n".join(lineas)
@@ -371,7 +400,9 @@ class Supervisor:
 
     # ------------------------------------------------------------------ hijos
 
-    def lanzar(self):
+    def lanzar(self, sin_red=False):
+        self._lanzado_sin_red = sin_red
+        self._red_perdida_fija = False
         self.stop_name = "Local\\PS5L_STOP_" + uuid.uuid4().hex
         self.stop_event = winhy.create_event(self.stop_name)
         argv = core.child_argv("player",
@@ -443,8 +474,13 @@ class Supervisor:
         nombre = NOMBRES.get(code, "DESCONOCIDO(%d)" % code)
         log.info("el reproductor termino con %d (%s) tras %.1f s", code, nombre, duracion)
         ahora = time.monotonic()
+        sin_red = self._lanzado_sin_red
+        self._lanzado_sin_red = False
 
-        if duracion < FAST_EXIT_S and code not in (EXIT_USER, EXIT_PARENT):
+        # Un lanzamiento a mano sin red que sale rapido es la PS5 apagada, no
+        # el antivirus: no entra en la cuenta de salidas rapidas.
+        if duracion < FAST_EXIT_S and not sin_red and \
+                code not in (EXIT_USER, EXIT_PARENT):
             self._fast_exits += 1
             if self._fast_exits >= 3:
                 self.desarmar("Modo automático desactivado: la ventana del juego no "
@@ -464,6 +500,22 @@ class Supervisor:
             return
 
         core.save_config(last_exit_code=code, last_exit_ts=time.time())
+
+        if code in (EXIT_FLAT, EXIT_NO_SIGNAL) and \
+                (sin_red or self._ultimo_estado != ps5net.READY):
+            # Imagen en negro y la red tampoco ve la consola: esta apagada, no
+            # es el HDCP. Pasa con «Mantener abierta» al apagar la PS5 (el
+            # reproductor se rinde a los 90 s) y con «Abrir ahora» sin red. No
+            # cuenta como strike: si contara, tres noches seguidas desarmarian
+            # el automatico con un aviso de HDCP falso.
+            log.info("sin imagen y sin consola en la red (%s): apagada",
+                     self._ultimo_estado)
+            self._flat_strikes = 0
+            self._siguiente_intento = ahora + REOPEN_GUARD
+            if sin_red:
+                self.avisar("La capturadora no recibe imagen. Comprueba que la PS5 "
+                            "esté encendida.")
+            return
 
         if code == EXIT_FLAT:
             # Recien encendida: la consola aun esta negociando el HDMI y todavia
@@ -506,7 +558,7 @@ class Supervisor:
 
     # ------------------------------------------------------------ estado real
 
-    def sondear(self):
+    def sondear(self, intentos=1):
         # El rastreo por difusion solo de tarde en tarde: cuesta un timeout
         # entero por interfaz y la IP de la consola casi nunca cambia. Hacerlo
         # en cada vuelta multiplicaba por siete el coste del sondeo rutinario.
@@ -514,7 +566,11 @@ class Supervisor:
         rediscover = ahora >= self._siguiente_rastreo
         if rediscover:
             self._siguiente_rastreo = ahora + REDISCOVER_EVERY
-        estado, info = ps5net.status(self.ip, self.host_id, rediscover=rediscover)
+        estado, info = ps5net.status(self.ip, self.host_id, rediscover=rediscover,
+                                     intentos=intentos)
+        self._ultimo_estado = estado
+        if estado != ps5net.GONE:
+            self._ultima_respuesta = ahora
         if info:
             nueva_ip = info.get("ip")
             nuevo_id = info.get("host-id")
@@ -564,7 +620,7 @@ class Supervisor:
         self.lanzar()
 
     def tick_reproduciendo(self, ahora):
-        estado = self.sondear()
+        estado = self.sondear(intentos=PROBE_INTENTOS_JUGANDO)
         if estado == ps5net.STANDBY:
             self._off_seen += 1
             self._gone_seen = 0
@@ -574,10 +630,30 @@ class Supervisor:
         else:
             self._off_seen = self._gone_seen = 0
 
-        if self._off_seen >= OFF_CONFIRMS or self._gone_seen >= GONE_CONFIRMS:
-            log.info("la consola se ha apagado (%s)", estado)
-            self.parar("consola apagada")
-            self._siguiente_intento = ahora + REOPEN_GUARD
+        apagada = self._off_seen >= OFF_CONFIRMS or (
+            self._gone_seen >= GONE_CONFIRMS and
+            ahora - self._ultima_respuesta >= GONE_AFTER_S)
+
+        if not apagada:
+            if self._red_perdida_fija and estado == ps5net.READY:
+                log.info("la red vuelve a ver la consola")
+                self._red_perdida_fija = False
+            return
+
+        if core.get("keep_open"):
+            # Ventana fija: la red solo abre, no cierra. Si la consola se apaga
+            # de verdad, el reproductor avisa a los 10 s de negro y sale solo a
+            # los 90 (SIGNAL_GIVEUP); tratar_salida lo reconoce y no lo cuenta
+            # como fallo. Se registra una vez por perdida, no en cada sondeo.
+            if not self._red_perdida_fija:
+                log.info("la red no ve la consola (%s); se mantiene abierta", estado)
+                self._red_perdida_fija = True
+            return
+
+        log.info("la consola se ha apagado (%s, %.1f s sin respuesta)",
+                 estado, ahora - self._ultima_respuesta)
+        self.parar("consola apagada")
+        self._siguiente_intento = ahora + REOPEN_GUARD
 
     # -------------------------------------------------------------- comandos
 
@@ -604,9 +680,16 @@ class Supervisor:
                 elif estado == ps5net.STANDBY:
                     self.avisar("La PS5 está en reposo. Enciéndela y la ventana del "
                                 "juego se abrirá sola.")
+                elif core.get("keep_open"):
+                    # Ventana fija: manda la capturadora, no la red. Si no hay
+                    # imagen, el reproductor sale y tratar_salida lo explica.
+                    # STANDBY si se rechaza: es la consola diciendo que duerme.
+                    log.info("abrir sin consola en la red (mantener abierta)")
+                    self.lanzar(sin_red=True)
                 else:
                     self.avisar("No se encuentra la PS5 en la red. Comprueba que esté "
-                                "encendida y conectada.")
+                                "encendida y conectada, o marca «Mantener abierta» "
+                                "para abrir sin depender de la red.")
             elif orden == "salir":
                 self._salir = True
 

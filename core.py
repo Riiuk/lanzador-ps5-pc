@@ -176,6 +176,10 @@ def child_argv(mode: str, **kw) -> list:
 
 DEFAULTS = {
     "auto_mode": True,
+    # Ventana fija: la red solo abre, nunca cierra. Una descarga en el PC
+    # llego a perder el 25 % de los sondeos UDP y cerraba la partida cada
+    # minuto o dos con la consola encendida y dando imagen.
+    "keep_open": False,
     "cam_index": 1,
     "cam_device_path": "vid_345f&pid_2131",
     "monitor": 0,

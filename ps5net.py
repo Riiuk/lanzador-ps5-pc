@@ -94,15 +94,25 @@ def _broadcast_of(ip):
     return ".".join(partes[:3] + ["255"])   # asume /24, que es lo domestico
 
 
-def probe(ip, timeout=1.5):
-    """Sondeo unicast a una IP conocida. Es el camino normal: 103 ms."""
+def probe(ip, timeout=1.5, intentos=1):
+    """Sondeo unicast a una IP conocida. Es el camino normal: 103 ms.
+
+    intentos > 1 reenvia si vence el timeout. Con una descarga grande en el PC
+    se midio un 25 % de sondeos perdidos -no tardios: no volvian ni esperando
+    3 s-, asi que esperar mas no sirve y reenviar si. Con dos intentos el
+    fallo por sondeo baja a ~6 %. Un reenvio tardio cuya respuesta original
+    llegue luego no estorba: cualquier respuesta vale.
+    """
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(timeout)
     try:
-        s.sendto(PAYLOAD, (ip, PORT))
-        data, _ = s.recvfrom(2048)
-        return _parse(data)
-    except socket.timeout:
+        for _ in range(max(1, intentos)):
+            s.sendto(PAYLOAD, (ip, PORT))
+            try:
+                data, _ = s.recvfrom(2048)
+                return _parse(data)
+            except socket.timeout:
+                continue
         return None
     except OSError as exc:
         log.debug("sondeo a %s fallido: %s", ip, exc)
@@ -171,7 +181,8 @@ def state_of(info):
 PROBE_TIMEOUT = 0.4
 
 
-def status(ip=None, host_id=None, timeout=PROBE_TIMEOUT, rediscover=True):
+def status(ip=None, host_id=None, timeout=PROBE_TIMEOUT, rediscover=True,
+           intentos=1):
     """Estado de la consola. Devuelve (estado, info).
 
     Primero unicast a la IP cacheada, que es barato. Si no contesta y se pide,
@@ -184,9 +195,13 @@ def status(ip=None, host_id=None, timeout=PROBE_TIMEOUT, rediscover=True):
     apagada convertia un sondeo de 0,4 s en uno de 3 s: el bucle se arrastraba y
     encender la consola tardaba una eternidad en notarse. La IP casi nunca
     cambia, asi que se redescubre de vez en cuando, no siempre.
+
+    intentos=1 por defecto: con la consola apagada cada reenvio es otro timeout
+    entero y retrasaria notar el encendido. Solo se reenvia jugando, donde un
+    falso "apagada" cierra la partida.
     """
     if ip:
-        info = probe(ip, timeout)
+        info = probe(ip, timeout, intentos)
         if info:
             info["ip"] = ip
             if not host_id or info.get("host-id") == host_id:
