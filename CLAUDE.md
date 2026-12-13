@@ -253,14 +253,15 @@ patrón del driver), `--selftest`, `--player --windowed --format mjpg`, y
   añadir el PKG. Es el antivirus escaneando `dist\` en tiempo real, no el
   proyecto: el `.exe` ya está bien, basta relanzar `ISCC.exe installer.iss`
   sin recompilar.
-- 1.0.5 (sin publicar aún): casilla **«Mantener abierta»** (`keep_open`,
+- Verificado con la PS5 real (1.0.5, 2026-12-13): casilla
+  **«Mantener abierta»** (`keep_open`,
   persistente). La red solo abre, nunca cierra; «Abrir ahora» abre aunque la
   red no vea la consola (en reposo `620` sigue rechazándose). Al apagar la PS5
   con la casilla marcada, el reproductor avisa a los 10 s y sale solo a los
   90 s (`SIGNAL_GIVEUP`) con `EXIT_FLAT`; `tratar_salida` lo da por apagada si
-  la red tampoco la ve, sin strike ni aviso falso de HDCP. Falta verificar con
-  la PS5 de verdad: apagar con la casilla marcada y desmarcada (esperado
-  ~5 s), y jugar con una descarga en marcha.
+  la red tampoco la ve, sin strike ni aviso falso de HDCP. Probado por el
+  usuario: jugar con una descarga en marcha, y apagar con la casilla marcada
+  y desmarcada.
 - No implementado a propósito: control de cambio rápido de usuario (irrelevante
   en un PC doméstico de un usuario).
 - `jugar.cmd` usa el código fuente, no el `.exe`: útil para probar sin recompilar.
